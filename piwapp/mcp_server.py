@@ -159,11 +159,11 @@ def _start_live_client(path: Path) -> None:
         creds = AuthenticationCreds.from_json(path.read_text())
     else:
         creds = AuthenticationCreds.initial()
-        path.write_text(creds.to_json())
+        _save_creds(path, creds)
     keys = state.keys_path or (str(path) + ".keys")
     state.client = Client(
         creds, ConnectionConfig(),
-        on_creds_update=lambda c: path.write_text(c.to_json()),
+        on_creds_update=lambda c: _save_creds(path, c),
         keys_path=keys,
         db_path=state.db_path,   # live messages flow into the same archive
     )
@@ -484,13 +484,13 @@ async def _pair(auth_file: str, timeout: float = 120.0) -> int:
         creds = AuthenticationCreds.from_json(path.read_text())
     else:
         creds = AuthenticationCreds.initial()
-        path.write_text(creds.to_json())
+        _save_creds(path, creds)
     keys = str(path) + ".keys"
     db = str(path) + ".db"
 
     client = Client(
         creds, ConnectionConfig(),
-        on_creds_update=lambda c: path.write_text(c.to_json()),
+        on_creds_update=lambda c: _save_creds(path, c),
         keys_path=keys, db_path=db,
     )
     online = asyncio.Event()
@@ -527,6 +527,15 @@ async def _pair(auth_file: str, timeout: float = 120.0) -> int:
     print(f"    PIWAPP_KEYS={Path(keys).resolve()}")
     print(f"    PIWAPP_DB={Path(db).resolve()}")
     return 0
+
+
+def _save_creds(path: Path, creds: Any) -> None:
+    """Write credentials and keep them at 0600 (same dir as the keys)."""
+    path.write_text(creds.to_json())
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def _acquire_singleton_lock(path: Path):

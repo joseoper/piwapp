@@ -12,6 +12,7 @@ Implements the same query surface as ``MemoryStore`` plus a few archive helpers
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from typing import Any
@@ -84,6 +85,10 @@ class SqliteStore:
     def __init__(self, path: str = "piwapp.db") -> None:
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
+        try:
+            os.chmod(path, 0o600)  # the archive holds private conversations
+        except OSError:
+            pass
         self._db.executescript(_SCHEMA)
         self._db.commit()
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 
 from .auth.creds import AuthenticationCreds
@@ -74,7 +75,12 @@ class Client:
             return
         try:
             tmp = self._keys_path.with_suffix(self._keys_path.suffix + ".tmp")
-            tmp.write_text(json.dumps(self.signal_store.dump()))
+            # 0600 from the first byte: the file holds Signal keys. Creating it
+            # with write_text() would use 0644 & umask and leak them.
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(self.signal_store.dump()))
+            os.chmod(tmp, 0o600)  # a pre-existing tmp could have been 0644
             tmp.replace(self._keys_path)  # atomic on the same filesystem
         except Exception:
             pass

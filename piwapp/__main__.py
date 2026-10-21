@@ -29,11 +29,19 @@ for _stream in (sys.stdout, sys.stderr):
         pass
 
 
+def _write_creds(path: Path, creds: AuthenticationCreds) -> None:
+    path.write_text(creds.to_json())
+    try:
+        os.chmod(path, 0o600)  # credentials must not be world-readable
+    except OSError:
+        pass
+
+
 def _load_creds(path: Path) -> AuthenticationCreds:
     if path.exists():
         return AuthenticationCreds.from_json(path.read_text())
     creds = AuthenticationCreds.initial()
-    path.write_text(creds.to_json())
+    _write_creds(path, creds)
     return creds
 
 
@@ -41,7 +49,7 @@ async def _run(creds_path: Path) -> int:
     creds = _load_creds(creds_path)
 
     def save(updated: AuthenticationCreds) -> None:
-        creds_path.write_text(updated.to_json())
+        _write_creds(creds_path, updated)
 
     # persist Signal keys alongside creds so sessions survive restarts
     keys_path = creds_path.with_suffix(creds_path.suffix + ".keys")
