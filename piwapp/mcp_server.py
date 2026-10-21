@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -34,6 +35,11 @@ from mcp.server.fastmcp import FastMCP, Image
 
 from .binary.jids import jid_normalized_user
 from .store.sqlite_store import SqliteStore
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX platforms
+    fcntl = None  # type: ignore[assignment]
 
 
 # --------------------------------------------------------------------------
@@ -523,6 +529,37 @@ async def _pair(auth_file: str, timeout: float = 120.0) -> int:
     return 0
 
 
+def _acquire_singleton_lock(path: Path):
+    """Take an exclusive lock on ``path``; return ``(handle, holder)``.
+
+    On success ``holder`` is ``None`` and the handle must stay open for the
+    lifetime of the process. If another process owns the lock, ``handle`` is
+    ``None`` and ``holder`` is the PID it wrote (possibly empty).
+
+    ``fcntl`` is POSIX-only; elsewhere this is a no-op and returns ``True``.
+    """
+    if fcntl is None:  # pragma: no cover - non-POSIX platforms
+        return True, None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = path.open("a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.seek(0)
+        holder = fh.read().strip()
+        fh.close()
+        return None, holder
+    fh.seek(0)
+    fh.truncate()
+    fh.write(str(os.getpid()))
+    fh.flush()
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return fh, None
+
+
 def main() -> None:
     """Console-script entry point: run the stdio server, or ``--pair`` a device."""
     import argparse
@@ -536,6 +573,21 @@ def main() -> None:
         help="pair a device via QR, save credentials, and exit (then configure your MCP client)",
     )
     args, _ = parser.parse_known_args()
+
+    # One WhatsApp session per account: a second process would fight for the
+    # socket and could overwrite the Signal keys of the first one.
+    auth = args.pair or state.auth_path
+    if auth:
+        lock, holder = _acquire_singleton_lock(Path(auth + ".lock"))
+        if lock is None:
+            who = f" (pid {holder})" if holder else ""
+            print(
+                f"piwapp-mcp: another instance is already connected{who}. "
+                "Close it before starting a new session.",
+                file=sys.stderr,
+            )
+            raise SystemExit(1)
+
     if args.pair:
         raise SystemExit(asyncio.run(_pair(args.pair)))
     mcp.run()
