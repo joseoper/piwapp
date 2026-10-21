@@ -24,6 +24,27 @@ from .messages import (
 )
 
 
+def lid_pn_from_node(node: BinaryNode) -> tuple[str, str] | None:
+    """Return the ``(lid, pn)`` hint carried by a ``<message>`` stanza.
+
+    WhatsApp tags group stanzas with ``participant_pn`` and direct messages
+    whose sender uses LID addressing with ``sender_pn``. Those attributes are
+    the only source for the phone number behind a LID: the reverse direction
+    (PN -> LID) is exposed through USync, but there is no LID -> PN query.
+    """
+    from_jid = node.attrs.get("from", "")
+    lid = node.attrs.get("participant") if jids.is_jid_group(from_jid) else from_jid
+    pn = node.attrs.get("participant_pn") or node.attrs.get("sender_pn")
+    if not lid or not pn:
+        return None
+    if not lid.endswith(("@lid", "@hosted.lid")):
+        return None
+    if not pn.endswith(("@s.whatsapp.net", "@hosted")):
+        return None
+    # user-level: a device suffix (``:12``) identifies a session, not a person
+    return jids.jid_normalized_user(lid), jids.jid_normalized_user(pn)
+
+
 class MessageReceiver:
     """Decrypts inbound message nodes and emits ``messages.upsert``."""
 
@@ -40,6 +61,13 @@ class MessageReceiver:
         from_jid = node.attrs.get("from", "")
         is_group = jids.is_jid_group(from_jid)
         enc_type = enc.attrs.get("type", "msg")
+
+        # learn LID -> phone mappings even when decryption fails below
+        pair = lid_pn_from_node(node)
+        if pair is not None:
+            await self._ev.emit(
+                WAEventType.LID_MAPPING, {"lid": pair[0], "pn": pair[1]}
+            )
 
         try:
             if enc_type == "skmsg":

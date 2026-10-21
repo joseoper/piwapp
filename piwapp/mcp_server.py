@@ -233,6 +233,32 @@ def list_chats(limit: int = 20) -> list[dict]:
 
 
 @mcp.tool()
+def list_contacts(limit: int = 200) -> list[dict]:
+    """List people seen in the local archive, with phone number when known.
+
+    Numbers are learned from incoming messages (`participant_pn` / `sender_pn`);
+    identities that WhatsApp only exposes as LIDs show `phone: null`.
+    """
+    me_ids = {_me_user_jid()}
+    me = state.me or {}
+    me_lid = me.get("lid") if isinstance(me, dict) else getattr(me, "lid", None)
+    if me_lid:
+        me_ids.add(jid_normalized_user(me_lid))
+    out = []
+    for c in state.store.contacts(limit):
+        jid = c.get("jid") or ""
+        if jid in me_ids:
+            continue
+        out.append({
+            "jid": jid,
+            "name": c.get("name"),
+            "phone": c.get("phone"),
+            "last_activity": _iso(c.get("last_ts")),
+        })
+    return out
+
+
+@mcp.tool()
 def get_messages(chat_jid: str, limit: int = 30) -> list[dict]:
     """Get recent messages in a chat from the local archive, newest first.
 

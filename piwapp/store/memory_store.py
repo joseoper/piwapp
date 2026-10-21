@@ -31,6 +31,8 @@ class MemoryStore:
         self.chats: dict[str, dict[str, Any]] = {}
         self.contacts: dict[str, dict[str, Any]] = {}
         self.group_metadata: dict[str, dict[str, Any]] = {}
+        # LID -> phone (PN) mappings learned from incoming stanza attributes
+        self.lid_map: dict[str, str] = {}
 
     # -- binding ---------------------------------------------------------
     def bind(self, emitter: TypedEventEmitter) -> None:
@@ -40,6 +42,7 @@ class MemoryStore:
         emitter.on(WAEventType.CONTACTS_UPSERT, self._on_contacts_upsert)
         emitter.on(WAEventType.GROUPS_UPSERT, self._on_groups_upsert)
         emitter.on(WAEventType.GROUPS_UPDATE, self._on_groups_update)
+        emitter.on(WAEventType.LID_MAPPING, self._on_lid_mapping)
 
     # -- event handlers --------------------------------------------------
     def _on_messages_upsert(self, payload: Any) -> None:
@@ -74,6 +77,12 @@ class MemoryStore:
 
     def _on_groups_update(self, payload: Any) -> None:
         self._on_groups_upsert(payload)
+
+    def _on_lid_mapping(self, payload: Any) -> None:
+        if isinstance(payload, dict):
+            lid, pn = payload.get("lid"), payload.get("pn")
+            if lid and pn:
+                self.lid_map[lid] = pn
 
     # -- queries ---------------------------------------------------------
     def load_message(self, jid: str, message_id: str) -> dict[str, Any] | None:

@@ -45,6 +45,9 @@ class WAEventType(str, enum.Enum):
     GROUP_ACTIVITY = "group.activity"
     GROUP_HISTORY_CHANGE = "group.history-change"
 
+    # piwapp-exclusive: LID -> phone mapping learned from stanza attributes
+    LID_MAPPING = "lid.mapping"
+
 
 class MessageKey(BaseModel):
     """Identifies a single message within a chat."""

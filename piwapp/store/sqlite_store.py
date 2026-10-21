@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from typing import Any
 
+from ..binary import jids
 from ..events import MessagesUpsert, TypedEventEmitter, WAEventType
 
 #: Servers that carry traffic which is *not* a conversation: status updates and
@@ -59,6 +61,13 @@ CREATE TABLE IF NOT EXISTS groups (
     jid TEXT PRIMARY KEY,
     data TEXT
 );
+
+CREATE TABLE IF NOT EXISTS lid_map (
+    lid TEXT PRIMARY KEY,
+    pn TEXT NOT NULL,
+    updated INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_lid_map_pn ON lid_map(pn);
 """
 
 
@@ -86,6 +95,7 @@ class SqliteStore:
         emitter.on(WAEventType.CONTACTS_UPSERT, self._on_contacts)
         emitter.on(WAEventType.GROUPS_UPSERT, self._on_groups)
         emitter.on(WAEventType.GROUPS_UPDATE, self._on_groups)
+        emitter.on(WAEventType.LID_MAPPING, self._on_lid_mapping)
 
     # -- event handlers --------------------------------------------------
     def _on_messages(self, payload: Any) -> None:
@@ -155,6 +165,19 @@ class SqliteStore:
             self._db.executemany("INSERT OR REPLACE INTO groups (jid,data) VALUES (?,?)", rows)
             self._db.commit()
 
+    def _on_lid_mapping(self, payload: Any) -> None:
+        if isinstance(payload, dict):
+            lid, pn = payload.get("lid"), payload.get("pn")
+        else:
+            lid, pn = getattr(payload, "lid", None), getattr(payload, "pn", None)
+        if not lid or not pn:
+            return
+        self._db.execute(
+            "INSERT INTO lid_map (lid, pn, updated) VALUES (?, ?, ?) "
+            "ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn, updated = excluded.updated",
+            (lid, pn, int(time.time())))
+        self._db.commit()
+
     # -- queries (MemoryStore-compatible + archive helpers) -------------
     def load_message(self, jid: str, message_id: str) -> dict[str, Any] | None:
         r = self._db.execute(
@@ -185,6 +208,53 @@ class SqliteStore:
                 # sender), so fall back to contacts and known group metadata
                 chat["name"] = self._chat_display_name(chat["jid"])
             out.append(chat)
+        return out
+
+    def contacts(self, limit: int = 200) -> list[dict[str, Any]]:
+        """People seen in the archive, most recently active first.
+
+        ``phone`` is filled from ``lid_map`` when a LID -> PN mapping has been
+        learned from a stanza attribute; otherwise it stays ``None``.
+        """
+        rows = self._db.execute(
+            """
+            SELECT jid,
+                   MAX(ts) AS last_ts,
+                   (SELECT push_name FROM messages
+                     WHERE (participant = jid OR chat_jid = jid)
+                       AND push_name IS NOT NULL
+                     ORDER BY timestamp DESC LIMIT 1) AS name
+              FROM (
+                SELECT chat_jid AS jid, timestamp AS ts FROM messages
+                 WHERE chat_jid NOT LIKE '%@g.us'
+                   AND chat_jid NOT LIKE '%@broadcast'
+                   AND chat_jid NOT LIKE '%@newsletter'
+                UNION ALL
+                SELECT participant AS jid, timestamp AS ts FROM messages
+                 WHERE participant IS NOT NULL
+              )
+             GROUP BY jid
+             ORDER BY last_ts DESC
+             LIMIT ?
+            """, (limit,)).fetchall()
+        # device suffixes (`123:4@lid`) are sessions of the same person
+        merged: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            jid = jids.jid_normalized_user(r["jid"])
+            if not jid:
+                continue
+            cur = merged.get(jid)
+            if cur is None:
+                merged[jid] = {"jid": jid, "name": r["name"], "last_ts": r["last_ts"] or 0}
+            else:
+                cur["last_ts"] = max(cur["last_ts"], r["last_ts"] or 0)
+                cur["name"] = cur["name"] or r["name"]
+        out = sorted(merged.values(), key=lambda c: c["last_ts"], reverse=True)[:limit]
+        for c in out:
+            row = self._db.execute("SELECT pn FROM lid_map WHERE lid=?", (c["jid"],)).fetchone()
+            pn = row["pn"] if row else (
+                c["jid"] if c["jid"].endswith(("@s.whatsapp.net", "@hosted")) else None)
+            c["phone"] = pn.split("@", 1)[0] if pn else None
         return out
 
     def _chat_display_name(self, jid: str) -> str | None:
