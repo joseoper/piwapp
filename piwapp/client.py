@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import tempfile
 from pathlib import Path
 
 from .auth.creds import AuthenticationCreds
@@ -73,17 +74,26 @@ class Client:
     def _save_keys(self) -> None:
         if self._keys_path is None:
             return
+        tmp_name: str | None = None
         try:
-            tmp = self._keys_path.with_suffix(self._keys_path.suffix + ".tmp")
-            # 0600 from the first byte: the file holds Signal keys. Creating it
-            # with write_text() would use 0644 & umask and leak them.
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            # mkstemp creates the file 0600, before any secret is written.
+            fd, tmp_name = tempfile.mkstemp(
+                dir=str(self._keys_path.parent),
+                prefix=self._keys_path.name + ".",
+                suffix=".tmp",
+            )
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(json.dumps(self.signal_store.dump()))
-            os.chmod(tmp, 0o600)  # a pre-existing tmp could have been 0644
-            tmp.replace(self._keys_path)  # atomic on the same filesystem
+            os.replace(tmp_name, self._keys_path)  # atomic on the same filesystem
+            tmp_name = None
         except Exception:
             pass
+        finally:
+            if tmp_name is not None:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
 
     # -- subscription ----------------------------------------------------
     def on(self, event: str, handler) -> None:
